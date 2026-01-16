@@ -109,11 +109,8 @@ export default function Home() {
   return (
     <div className="h-screen w-screen relative">
       <Map
-        initialViewState={{
-          longitude: 116.4074,
-          latitude: 39.9042,
-          zoom: 10,
-        }}
+        center={[116.4074, 39.9042]}
+        zoom={10}
       >
         <SearchBox onLocationFound={handleLocationFound} />
 
@@ -139,8 +136,8 @@ export default function Home() {
               type="button"
               onClick={() => setColorMode("preset")}
               className={`px-3 py-1.5 text-xs font-medium transition-all duration-200 flex items-center gap-1.5 ${colorMode === "preset"
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground hover:bg-accent"
+                ? "bg-foreground text-background"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent"
                 }`}
             >
               <Palette className="size-3.5" />
@@ -150,8 +147,8 @@ export default function Home() {
               type="button"
               onClick={() => setColorMode("custom")}
               className={`px-3 py-1.5 text-xs font-medium transition-all duration-200 flex items-center gap-1.5 ${colorMode === "custom"
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground hover:bg-accent"
+                ? "bg-foreground text-background"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent"
                 }`}
             >
               <Sliders className="size-3.5" />
