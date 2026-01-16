@@ -113,6 +113,8 @@ type MapProps = {
   };
   /** Map projection type. Use `{ type: "globe" }` for 3D globe view. */
   projection?: MapLibreGL.ProjectionSpecification;
+  /** Show map labels in Simplified Chinese. Defaults to false. */
+  showChineseLabels?: boolean;
 } & Omit<MapLibreGL.MapOptions, "container" | "style">;
 
 type MapRef = MapLibreGL.Map;
@@ -127,8 +129,30 @@ const DefaultLoader = () => (
   </div>
 );
 
+/** Apply Chinese labels to all symbol layers */
+function applyChineseLabels(mapInstance: MapLibreGL.Map) {
+  const style = mapInstance.getStyle();
+  if (!style?.layers) return;
+
+  style.layers.forEach((layer) => {
+    if (layer.type === "symbol") {
+      try {
+        // Use coalesce to fallback: zh-Hans -> zh -> default name
+        mapInstance.setLayoutProperty(layer.id, "text-field", [
+          "coalesce",
+          ["get", "name:zh-Hans"],
+          ["get", "name:zh"],
+          ["get", "name"],
+        ]);
+      } catch {
+        // Ignore layers that don't support text-field
+      }
+    }
+  });
+}
+
 const Map = forwardRef<MapRef, MapProps>(function Map(
-  { children, theme: themeProp, styles, projection, ...props },
+  { children, theme: themeProp, styles, projection, showChineseLabels = false, ...props },
   ref
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -182,6 +206,10 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
         setIsStyleLoaded(true);
         if (projection) {
           map.setProjection(projection);
+        }
+        // Apply Chinese labels after style is loaded
+        if (showChineseLabels) {
+          applyChineseLabels(map);
         }
       }, 100);
     };
@@ -1689,6 +1717,87 @@ const COLOR_LABELS: Record<keyof ColorPalette, string> = {
   accent: "主题色",
 };
 
+// ============================================================
+// 颜色配置保存功能 (Saved Palettes)
+// ============================================================
+
+/** 保存的配色方案类型 */
+type SavedPalette = {
+  id: string;
+  name: string;
+  palette: ColorPalette;
+  createdAt: number;
+};
+
+const LOCAL_STORAGE_KEY = "map-custom-palettes";
+const MAX_SAVED_PALETTES = 5;
+
+/** 生成简单的唯一 ID */
+function generateId() {
+  return Math.random().toString(36).substring(2, 9);
+}
+
+/** 管理已保存配色方案的 hook */
+function useSavedPalettes() {
+  const [savedPalettes, setSavedPalettes] = useState<SavedPalette[]>([]);
+
+  // 从 localStorage 读取
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (stored) {
+        setSavedPalettes(JSON.parse(stored));
+      }
+    } catch {
+      // Ignore parse errors
+    }
+  }, []);
+
+  // 保存到 localStorage
+  const persistToStorage = useCallback((palettes: SavedPalette[]) => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(palettes));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // 添加新配色
+  const addPalette = useCallback(
+    (name: string, palette: ColorPalette): boolean => {
+      if (savedPalettes.length >= MAX_SAVED_PALETTES) {
+        return false;
+      }
+      const newPalette: SavedPalette = {
+        id: generateId(),
+        name,
+        palette,
+        createdAt: Date.now(),
+      };
+      const updated = [...savedPalettes, newPalette];
+      setSavedPalettes(updated);
+      persistToStorage(updated);
+      return true;
+    },
+    [savedPalettes, persistToStorage]
+  );
+
+  // 删除配色
+  const removePalette = useCallback(
+    (id: string) => {
+      const updated = savedPalettes.filter((p) => p.id !== id);
+      setSavedPalettes(updated);
+      persistToStorage(updated);
+    },
+    [savedPalettes, persistToStorage]
+  );
+
+  const canSave = savedPalettes.length < MAX_SAVED_PALETTES;
+
+  return { savedPalettes, addPalette, removePalette, canSave, maxCount: MAX_SAVED_PALETTES };
+}
+
 type MapCustomColorEditorProps = {
   /** 当前颜色配置 */
   value: ColorPalette;
@@ -1703,6 +1812,7 @@ type MapCustomColorEditorProps = {
 /**
  * 自定义颜色编辑器组件
  * 允许用户自定义所有 9 个颜色属性并实时预览
+ * 支持保存、加载和删除配色方案（最多 5 个）
  */
 function MapCustomColorEditor({
   value,
@@ -1713,6 +1823,9 @@ function MapCustomColorEditor({
   const { map, isLoaded } = useMap();
   const appliedRef = useRef(false);
   const savedPropertiesRef = useRef<SavedPaintProperty[]>([]);
+  const { savedPalettes, addPalette, removePalette, canSave, maxCount } = useSavedPalettes();
+  const [showSaveDialog, setShowSaveDialog] = useState(false);
+  const [saveName, setSaveName] = useState("");
 
   // 应用自定义颜色到地图
   const applyCustomColors = useCallback((mapInstance: MapLibreGL.Map, palette: ColorPalette) => {
@@ -1849,6 +1962,21 @@ function MapCustomColorEditor({
     await navigator.clipboard.writeText(config);
   };
 
+  // 保存当前配色
+  const handleSave = () => {
+    if (!saveName.trim()) return;
+    const success = addPalette(saveName.trim(), value);
+    if (success) {
+      setSaveName("");
+      setShowSaveDialog(false);
+    }
+  };
+
+  // 加载已保存配色
+  const handleLoad = (palette: ColorPalette) => {
+    onChange(palette);
+  };
+
   const colorKeys = Object.keys(COLOR_LABELS) as (keyof ColorPalette)[];
 
   return (
@@ -1859,7 +1987,8 @@ function MapCustomColorEditor({
         className
       )}
     >
-      <div className="bg-background/95 backdrop-blur-sm rounded-lg border shadow-lg p-3 w-64">
+      <div className="bg-background/95 backdrop-blur-sm rounded-lg border shadow-lg p-3 w-72">
+        {/* 标题栏 */}
         <div className="flex items-center justify-between mb-3">
           <span className="text-sm font-medium">自定义配色</span>
           <div className="flex gap-1">
@@ -1882,7 +2011,8 @@ function MapCustomColorEditor({
           </div>
         </div>
 
-        <div className="space-y-2">
+        {/* 颜色编辑器 */}
+        <div className="space-y-2 mb-3">
           {colorKeys.map((key) => (
             <div key={key} className="flex items-center gap-2">
               <input
@@ -1903,6 +2033,105 @@ function MapCustomColorEditor({
             </div>
           ))}
         </div>
+
+        {/* 分隔线 */}
+        <div className="border-t my-3" />
+
+        {/* 保存按钮 / 保存对话框 */}
+        {showSaveDialog ? (
+          <div className="flex gap-2 mb-3">
+            <input
+              type="text"
+              value={saveName}
+              onChange={(e) => setSaveName(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSave()}
+              placeholder="输入名称..."
+              className="flex-1 px-2 py-1 text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+              autoFocus
+            />
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={!saveName.trim()}
+              className="px-2 py-1 text-xs bg-primary text-primary-foreground rounded hover:bg-primary/90 disabled:opacity-50 transition-colors"
+            >
+              确定
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowSaveDialog(false);
+                setSaveName("");
+              }}
+              className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-accent rounded transition-colors"
+            >
+              取消
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowSaveDialog(true)}
+            disabled={!canSave}
+            className="w-full px-3 py-1.5 text-xs font-medium bg-primary text-primary-foreground rounded hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors mb-3"
+            title={canSave ? "保存当前配色" : `最多保存 ${maxCount} 个配色`}
+          >
+            {canSave ? "保存当前配色" : `已达上限 (${maxCount}/${maxCount})`}
+          </button>
+        )}
+
+        {/* 已保存配色列表 */}
+        {savedPalettes.length > 0 && (
+          <div className="space-y-1">
+            <div className="text-xs text-muted-foreground mb-1">
+              已保存 ({savedPalettes.length}/{maxCount})
+            </div>
+            {savedPalettes.map((saved) => (
+              <div
+                key={saved.id}
+                className="flex items-center gap-2 group"
+              >
+                {/* 颜色预览条 */}
+                <div className="flex gap-0.5">
+                  <span
+                    className="w-2 h-4 rounded-sm"
+                    style={{ backgroundColor: saved.palette.background }}
+                  />
+                  <span
+                    className="w-2 h-4 rounded-sm"
+                    style={{ backgroundColor: saved.palette.water }}
+                  />
+                  <span
+                    className="w-2 h-4 rounded-sm"
+                    style={{ backgroundColor: saved.palette.land }}
+                  />
+                  <span
+                    className="w-2 h-4 rounded-sm"
+                    style={{ backgroundColor: saved.palette.accent }}
+                  />
+                </div>
+                {/* 名称和加载按钮 */}
+                <button
+                  type="button"
+                  onClick={() => handleLoad(saved.palette)}
+                  className="flex-1 text-left text-xs text-muted-foreground hover:text-foreground transition-colors truncate"
+                  title={`加载「${saved.name}」`}
+                >
+                  {saved.name}
+                </button>
+                {/* 删除按钮 */}
+                <button
+                  type="button"
+                  onClick={() => removePalette(saved.id)}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 text-muted-foreground hover:text-destructive transition-all"
+                  title="删除"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

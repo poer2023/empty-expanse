@@ -111,6 +111,7 @@ export default function Home() {
       <Map
         center={[116.4074, 39.9042]}
         zoom={10}
+        showChineseLabels
       >
         <SearchBox onLocationFound={handleLocationFound} />
 
